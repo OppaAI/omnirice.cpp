@@ -6,6 +6,14 @@
 #include "mtmd-helper.h"
 #include "chat.h"
 #include "base64.hpp"
+#include "irodori_bundle.h"
+#include "sensevoice_bundle.h"
+#ifdef OMNIRICE_HAVE_SPEECH
+#include "speech.h"
+#endif
+#ifdef OMNIRICE_HAVE_SENSEVOICE
+#include "sense-voice.h"
+#endif
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
@@ -16,6 +24,7 @@
 #include <string>
 #include <sstream>
 #include <vector>
+#include <cstring>
 #include <sys/mman.h>
 #include <sys/sendfile.h>
 #include <unistd.h>
@@ -57,6 +66,167 @@ struct Projector {
         return "/proc/self/fd/" + std::to_string(fd);
     }
 };
+
+int anonymous_asset(const std::string & bundle, const char * name, const char * label) {
+    File input(std::fopen(bundle.c_str(), "rb"), std::fclose);
+    require(bool(input), "Cannot open OmniRice bundle");
+    ggml_context * raw = nullptr;
+    std::unique_ptr<gguf_context, decltype(&gguf_free)> gguf(
+        gguf_init_from_file(bundle.c_str(), {true, &raw}), gguf_free);
+    std::unique_ptr<ggml_context, decltype(&ggml_free)> tensors(raw, ggml_free);
+    require(bool(gguf) && bool(tensors), "Cannot read OmniRice bundle assets");
+    const auto id = gguf_find_tensor(gguf.get(), name);
+    require(id >= 0 && gguf_get_tensor_type(gguf.get(), id) == GGML_TYPE_I8,
+            std::string("Missing bundled asset: ") + name);
+    const size_t size = gguf_get_tensor_size(gguf.get(), id);
+    const auto offset = gguf_get_data_offset(gguf.get()) + gguf_get_tensor_offset(gguf.get(), id);
+    const int fd = memfd_create(label, MFD_CLOEXEC);
+    require(fd >= 0 && ftruncate(fd, size) == 0, "Cannot allocate bundled asset file");
+    size_t done = 0;
+    std::vector<char> buffer(1 << 20);
+    while (done < size) {
+        const auto count = std::min(buffer.size(), size - done);
+        require(pread(fileno(input.get()), buffer.data(), count, offset + done) == static_cast<ssize_t>(count),
+                std::string("Cannot read bundled asset: ") + name);
+        require(pwrite(fd, buffer.data(), count, done) == static_cast<ssize_t>(count),
+                std::string("Cannot write bundled asset: ") + name);
+        done += count;
+    }
+    return fd;
+}
+
+std::string base64_encode(const std::string & data) {
+    static constexpr char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((data.size() + 2) / 3 * 4);
+    for (size_t i = 0; i < data.size(); i += 3) {
+        const uint32_t a = static_cast<unsigned char>(data[i]);
+        const uint32_t b = i + 1 < data.size() ? static_cast<unsigned char>(data[i + 1]) : 0;
+        const uint32_t c = i + 2 < data.size() ? static_cast<unsigned char>(data[i + 2]) : 0;
+        const uint32_t value = (a << 16) | (b << 8) | c;
+        out.push_back(table[(value >> 18) & 63]); out.push_back(table[(value >> 12) & 63]);
+        out.push_back(i + 1 < data.size() ? table[(value >> 6) & 63] : '=');
+        out.push_back(i + 2 < data.size() ? table[value & 63] : '=');
+    }
+    return out;
+}
+
+void append_u32(std::string & data, uint32_t value) {
+    for (int i = 0; i < 4; ++i) data.push_back(static_cast<char>((value >> (8 * i)) & 255));
+}
+
+#ifdef OMNIRICE_HAVE_SPEECH
+struct SpeechRuntime {
+    speech_model * model = nullptr;
+    int model_fd = -1;
+    int voice_fd = -1;
+    explicit SpeechRuntime(const std::string & bundle, int threads) {
+        model_fd = omnirice_irodori_file(bundle);
+        voice_fd = anonymous_asset(bundle, "assets.aiva.wav", "omnirice-voice");
+        speech_load_params * params = nullptr;
+        auto status = speech_load_params_new(&params);
+        require(status == SPEECH_OK, "Cannot create speech load parameters");
+        speech_load_params_set_device(params, "cpu");
+        speech_load_params_set_threads(params, threads);
+        const std::string path = "/proc/self/fd/" + std::to_string(model_fd);
+        status = speech_model_load(path.c_str(), params, &model);
+        speech_load_params_free(params);
+        require(status == SPEECH_OK && model, std::string("Cannot load bundled Irodori model: ") + speech_last_error());
+        const std::string voice = "/proc/self/fd/" + std::to_string(voice_fd);
+        status = speech_voice_add(model, "aiko", voice.c_str());
+        require(status == SPEECH_OK, std::string("Cannot load bundled Irodori voice: ") + speech_last_error());
+    }
+    ~SpeechRuntime() {
+        if (model) speech_model_free(model);
+        if (voice_fd >= 0) close(voice_fd);
+        if (model_fd >= 0) close(model_fd);
+    }
+    Json synthesize(const std::string & text) {
+        speech_request * request = nullptr;
+        require(speech_request_new(model, &request) == SPEECH_OK, "Cannot create Irodori request");
+        struct Samples { std::string pcm; } samples;
+        auto callback = [](const float * input, size_t count, void * user) -> int {
+            auto & out = static_cast<Samples *>(user)->pcm;
+            for (size_t i = 0; i < count; ++i) {
+                const auto sample = static_cast<int16_t>(std::lrint(std::clamp(input[i], -1.0f, 1.0f) * 32767.0f));
+                out.push_back(static_cast<char>(sample & 255)); out.push_back(static_cast<char>((sample >> 8) & 255));
+            }
+            return 0;
+        };
+        auto status = speech_request_set_text(request, text.c_str());
+        if (status == SPEECH_OK) status = speech_request_set_string(request, SPEECH_OPT_VOICE, "aiko");
+        if (status == SPEECH_OK) status = speech_synthesize(request, callback, &samples);
+        speech_request_free(request);
+        require(status == SPEECH_OK, std::string("Irodori synthesis failed: ") + speech_last_error());
+        std::string wav = "RIFF";
+        append_u32(wav, static_cast<uint32_t>(36 + samples.pcm.size()));
+        wav += "WAVEfmt "; append_u32(wav, 16); wav += std::string("\1\0\1\0", 4);
+        append_u32(wav, 48000); append_u32(wav, 96000); wav += std::string("\2\0\x10\0", 4);
+        wav += "data"; append_u32(wav, static_cast<uint32_t>(samples.pcm.size())); wav += samples.pcm;
+        return Json::object({{"audio", base64_encode(wav)}, {"sample_rate", 48000}});
+    }
+};
+#endif
+
+#ifdef OMNIRICE_HAVE_SENSEVOICE
+struct SenseVoiceRuntime {
+    sense_voice_context * context = nullptr;
+    int model_fd = -1;
+    explicit SenseVoiceRuntime(const std::string & bundle, int threads) {
+        model_fd = omnirice_sensevoice_file(bundle);
+        auto params = sense_voice_context_default_params();
+        params.use_gpu = false;
+        const std::string path = "/proc/self/fd/" + std::to_string(model_fd);
+        context = sense_voice_small_init_from_file_with_params(path.c_str(), params);
+        require(context != nullptr, "Cannot load bundled SenseVoice model");
+        threads_ = threads;
+    }
+    ~SenseVoiceRuntime() {
+        if (context) sense_voice_free(context);
+        if (model_fd >= 0) close(model_fd);
+    }
+    int threads_ = 4;
+    Json transcribe(const std::string & bytes, const std::string & language) {
+        const auto * p = reinterpret_cast<const unsigned char *>(bytes.data());
+        require(bytes.size() >= 44 && std::memcmp(bytes.data(), "RIFF", 4) == 0 && std::memcmp(bytes.data() + 8, "WAVE", 4) == 0,
+                "ASR audio must be a PCM WAV file");
+        size_t at = 12, data_at = 0, data_size = 0;
+        uint32_t rate = 0; uint16_t format = 0, channels = 0, bits = 0;
+        while (at + 8 <= bytes.size()) {
+            const uint32_t length = uint32_t(p[at+4]) | (uint32_t(p[at+5])<<8) | (uint32_t(p[at+6])<<16) | (uint32_t(p[at+7])<<24);
+            const size_t value = at + 8;
+            require(value + length <= bytes.size(), "Truncated PCM WAV");
+            if (!std::memcmp(p + at, "fmt ", 4) && length >= 16) {
+                format = p[value] | (uint16_t(p[value+1]) << 8); channels = p[value+2] | (uint16_t(p[value+3]) << 8);
+                rate = uint32_t(p[value+4]) | (uint32_t(p[value+5])<<8) | (uint32_t(p[value+6])<<16) | (uint32_t(p[value+7])<<24);
+                bits = p[value+14] | (uint16_t(p[value+15]) << 8);
+            } else if (!std::memcmp(p + at, "data", 4)) { data_at = value; data_size = length; }
+            at = value + length + (length & 1);
+        }
+        require(format == 1 && channels == 1 && bits == 16 && rate == 16000 && data_at && data_size % 2 == 0,
+                "ASR expects mono 16-bit PCM WAV at 16 kHz");
+        std::vector<double> audio(data_size / 2);
+        for (size_t i = 0; i < audio.size(); ++i) {
+            const uint16_t value = p[data_at + i*2] | (uint16_t(p[data_at + i*2+1]) << 8);
+            audio[i] = static_cast<int16_t>(value) / 32768.0;
+        }
+        auto params = sense_voice_full_default_params(SENSE_VOICE_SAMPLING_GREEDY);
+        params.n_threads = threads_;
+        params.language = language.c_str();
+        params.print_progress = false; params.print_timestamps = false; params.no_timestamps = true;
+        require(sense_voice_full_parallel(context, params, audio, static_cast<int>(audio.size()), 1) == 0,
+                "Bundled SenseVoice recognition failed");
+        std::string result;
+        for (size_t i = 4; i < context->state->ids.size(); ++i) {
+            const int id = context->state->ids[i];
+            if (i > 0 && context->state->ids[i - 1] == id) continue;
+            const auto found = context->vocab.id_to_token.find(id);
+            if (found != context->vocab.id_to_token.end() && id) result += found->second;
+        }
+        return Json::object({{"text", result}});
+    }
+};
+#endif
 
 struct Engine {
     File file{nullptr, std::fclose};
