@@ -14,6 +14,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <sstream>
 #include <vector>
 #include <sys/mman.h>
 #include <sys/sendfile.h>
@@ -273,12 +274,14 @@ void send_line(const Json & value) {
 
 int main(int argc, char ** argv) {
     std::string bundle, prompt, device;
+    bool worker = false;
     int threads = 4, ctx_size = 8192, gpu_layers = 0, max_tokens = 160;
-    auto usage = [] { std::cerr << "Usage: omnirice -m BUNDLE -p PROMPT [--device CUDA0] [-ngl N] [-c N] [-n N] [-t N]\n"; };
+    auto usage = [] { std::cerr << "Usage: omnirice -m BUNDLE -p PROMPT [--device CUDA0] [-ngl N] [-c N] [-n N] [-t N]\n       omnirice --worker -m BUNDLE [--device CUDA0] [-ngl N] [-c N] [-t N]\n"; };
     try {
         for (int i = 1; i < argc; ++i) {
             std::string arg = argv[i];
             if (arg == "--help" || arg == "-h") { usage(); return 0; }
+            if (arg == "--worker") { worker = true; continue; }
             require(i + 1 < argc, "Missing value for " + arg);
             std::string value = argv[++i];
             if (arg == "-m" || arg == "--model") bundle = value;
@@ -290,7 +293,7 @@ int main(int argc, char ** argv) {
             else if (arg == "-t") threads = std::stoi(value);
             else throw std::runtime_error("Unknown option: " + arg);
         }
-        require(!bundle.empty() && !prompt.empty(), "A bundle and prompt are required; see --help");
+        require(!bundle.empty() && (worker || !prompt.empty()), "A bundle and prompt are required; see --help");
         gguf_init_params gp{true, nullptr};
         std::unique_ptr<gguf_context, decltype(&gguf_free)> gguf(gguf_init_from_file(bundle.c_str(), gp), gguf_free);
         require(bool(gguf), "Unable to open GGUF bundle");
@@ -310,9 +313,29 @@ int main(int argc, char ** argv) {
             Engine engine(Json::object({{"model", bundle}, {"bundle", bundle}, {"offset", decoder.first},
                 {"mmproj_offset", projector.first}, {"mmproj_length", projector.second},
                 {"threads", threads}, {"ctx_size", ctx_size}, {"gpu_layers", gpu_layers}, {"device", device}}));
-            auto reply = engine.chat(Json::object({{"messages", Json::array({Json::object({{"role", "user"}, {"content", prompt}})})},
-                {"max_tokens", max_tokens}, {"temperature", 0.3}, {"top_p", 0.95}}));
-            std::cout << reply.at("text").get<std::string>() << std::endl;
+            if (worker) {
+                std::string line;
+                while (std::getline(std::cin, line)) {
+                    try {
+                        const auto request = Json::parse(line);
+                        if (request.value("op", "") == "health") {
+                            send_line(Json::object({{"status", "ok"}}));
+                            continue;
+                        }
+                        auto reply = engine.chat(request);
+                        send_line(Json::object({{"choices", Json::array({Json::object({
+                            {"message", Json::object({{"role", "assistant"},
+                                {"content", reply.at("text")},
+                                {"tool_calls", reply.at("tool_calls")}})}})})}}));
+                    } catch (const std::exception & e) {
+                        send_line(Json::object({{"error", e.what()}}));
+                    }
+                }
+            } else {
+                auto reply = engine.chat(Json::object({{"messages", Json::array({Json::object({{"role", "user"}, {"content", prompt}})})},
+                    {"max_tokens", max_tokens}, {"temperature", 0.3}, {"top_p", 0.95}}));
+                std::cout << reply.at("text").get<std::string>() << std::endl;
+            }
         }
         llama_backend_free();
         return 0;
