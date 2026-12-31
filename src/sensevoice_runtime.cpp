@@ -82,6 +82,7 @@ extern "C" char * omnirice_sensevoice_run(void * handle, const int16_t * pcm, si
     std::vector<float> chunk(640, 0.0f);
     std::vector<std::pair<size_t, size_t>> segments;
     bool triggered = false;
+    float max_probability = 0.0f;
     size_t start = 0, last_voice = 0;
     for (size_t i = 0; i < n_samples; i += 512) {
         std::fill(chunk.begin(), chunk.end(), 0.0f);
@@ -95,6 +96,7 @@ extern "C" char * omnirice_sensevoice_run(void * handle, const int16_t * pcm, si
         for (int j = 576; j < 640; ++j) chunk[j] = chunk[2 * 576 - j - 2];
         float probability = 0.0f;
         if (!silero_vad_encode_internal(*context, *state, chunk, threads, probability)) return nullptr;
+        if (probability > max_probability) max_probability = probability;
         if (probability >= 0.5f) {
             if (!triggered) { triggered = true; start = i > 400 ? i - 400 : 0; }
             last_voice = std::min(n_samples, i + 512);
@@ -108,12 +110,21 @@ extern "C" char * omnirice_sensevoice_run(void * handle, const int16_t * pcm, si
         const size_t end = std::min(n_samples, last_voice + 400);
         if (end > start && end - start >= 4000) segments.emplace_back(start, end);
     }
+    std::fprintf(stderr, "[omnirice-asr] samples=%zu max_vad=%.3f segments=%zu\n",
+                 n_samples, max_probability, segments.size());
+    if (segments.empty() && n_samples >= 4000) {
+        // VAD found no speech: fall back to transcribing the whole clip
+        // instead of silently returning empty text.
+        std::fprintf(stderr, "[omnirice-asr] VAD found no segment, transcribing whole clip\n");
+        segments.emplace_back(0, n_samples);
+    }
     for (const auto & [begin, end] : segments) {
         std::vector<double> audio(end - begin);
         for (size_t i = begin; i < end; ++i) audio[i - begin] = static_cast<double>(pcm[i]) / 32768.0;
         state->result_all.clear(); state->segmentIDs.clear(); state->ids.clear();
         state->duration = static_cast<float>(audio.size()) / 16000.0f;
         if (sense_voice_full_parallel(context, params, audio, static_cast<int>(audio.size()), 1) != 0) return nullptr;
+        std::fprintf(stderr, "[omnirice-asr] segment %zu-%zu ids=%zu\n", begin, end, state->ids.size());
         for (size_t i = 4; i < state->ids.size(); ++i) {
             const int id = state->ids[i];
             if (!id || (i > 0 && state->ids[i - 1] == id)) continue;
