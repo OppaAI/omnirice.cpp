@@ -118,8 +118,14 @@ int omnirice_irodori_file(const std::string & bundle) {
         check(component_end != std::string::npos, "Invalid Irodori tensor name");
         auto * original = ggml_get_tensor(source_tensors.get(), name.c_str());
         check(original != nullptr, "Missing Irodori tensor metadata");
-        auto * copy = ggml_dup_tensor(tensors.get(), original);
         const auto output_name = name.substr(component_end + 1);
+        const bool transpose = output_name.rfind("codec.", 0) == 0 &&
+                               output_name.size() >= 7 && output_name.compare(output_name.size() - 7, 7, ".weight") == 0 &&
+                               (ggml_n_dims(original) == 3 || output_name == "codec.dec.conv_out.weight");
+        const bool up = output_name.find(".up.weight") != std::string::npos;
+        auto * copy = transpose
+            ? ggml_new_tensor_3d(tensors.get(), original->type, up ? original->ne[2] : original->ne[1], up ? original->ne[1] : original->ne[2], original->ne[0])
+            : ggml_dup_tensor(tensors.get(), original);
         check(gguf_find_tensor(target.get(), output_name.c_str()) < 0, "Duplicate Irodori tensor " + output_name);
         ggml_set_name(copy, output_name.c_str());
         gguf_add_tensor(target.get(), copy);
@@ -138,6 +144,28 @@ int omnirice_irodori_file(const std::string & bundle) {
             check(fseeko(output.get(), wanted, SEEK_SET) == 0 && std::fflush(output.get()) == 0, "Cannot seek Irodori output");
             off_t offset = gguf_get_data_offset(source.get()) + gguf_get_tensor_offset(source.get(), i);
             size_t left = gguf_get_tensor_size(source.get(), i);
+            const std::string source_name = gguf_get_tensor_name(source.get(), i);
+            const auto * original = ggml_get_tensor(source_tensors.get(), source_name.c_str());
+            const auto component_end = source_name.find('.', std::string("irodori.").size());
+            const auto output_name = source_name.substr(component_end + 1);
+            const bool transpose = output_name.rfind("codec.", 0) == 0 &&
+                                   output_name.size() >= 7 && output_name.compare(output_name.size() - 7, 7, ".weight") == 0 &&
+                                   (ggml_n_dims(original) == 3 || output_name == "codec.dec.conv_out.weight");
+            if (transpose) {
+                check(original->type == GGML_TYPE_F32, "Expected float32 codec convolution");
+                std::vector<float> source_data(left / sizeof(float));
+                std::vector<float> output_data(source_data.size());
+                check(pread(fileno(input.get()), source_data.data(), left, offset) == static_cast<ssize_t>(left), "Cannot read codec tensor");
+                const size_t kernel = original->ne[0], input_channels = original->ne[1], output_channels = original->ne[2];
+                const bool up = output_name.find(".up.weight") != std::string::npos;
+                for (size_t k = 0; k < kernel; ++k)
+                    for (size_t o = 0; o < output_channels; ++o)
+                        for (size_t c = 0; c < input_channels; ++c)
+                            output_data[up ? (k * input_channels + c) * output_channels + o
+                                           : (k * output_channels + o) * input_channels + c] = source_data[(o * input_channels + c) * kernel + k];
+                check(std::fwrite(output_data.data(), 1, left, output.get()) == left && std::fflush(output.get()) == 0, "Cannot write codec tensor");
+                continue;
+            }
             while (left) {
                 const auto written = sendfile(fileno(output.get()), fileno(input.get()), &offset, left);
                 if (written < 0 && errno == EINTR) continue;
