@@ -148,7 +148,7 @@ struct Engine {
     Json chat(const Json & body) {
         const int limit = body.at("max_tokens").get<int>();
         const float temp = body.at("temperature").get<float>();
-        const float top_p = body.at("top_p").get<float>();
+        const float top_p = body.value("top_p", 0.95f);
         const auto seed = body.value("seed", LLAMA_DEFAULT_SEED);
         const auto * vocab = llama_model_get_vocab(model.get());
         require(limit > 0 && temp >= 0 && std::isfinite(temp) && top_p > 0 && top_p <= 1,
@@ -274,14 +274,15 @@ void send_line(const Json & value) {
 
 int main(int argc, char ** argv) {
     std::string bundle, prompt, device;
-    bool worker = false;
+    bool worker = false, inspect = false;
     int threads = 4, ctx_size = 8192, gpu_layers = 0, max_tokens = 160;
-    auto usage = [] { std::cerr << "Usage: omnirice -m BUNDLE -p PROMPT [--device CUDA0] [-ngl N] [-c N] [-n N] [-t N]\n       omnirice --worker -m BUNDLE [--device CUDA0] [-ngl N] [-c N] [-t N]\n"; };
+    auto usage = [] { std::cerr << "Usage: omnirice -m BUNDLE -p PROMPT [--device CUDA0] [-ngl N] [-c N] [-n N] [-t N]\n       omnirice --worker -m BUNDLE [--device CUDA0] [-ngl N] [-c N] [-t N]\n       omnirice --inspect -m BUNDLE\n"; };
     try {
         for (int i = 1; i < argc; ++i) {
             std::string arg = argv[i];
             if (arg == "--help" || arg == "-h") { usage(); return 0; }
             if (arg == "--worker") { worker = true; continue; }
+            if (arg == "--inspect") { inspect = true; continue; }
             require(i + 1 < argc, "Missing value for " + arg);
             std::string value = argv[++i];
             if (arg == "-m" || arg == "--model") bundle = value;
@@ -293,12 +294,26 @@ int main(int argc, char ** argv) {
             else if (arg == "-t") threads = std::stoi(value);
             else throw std::runtime_error("Unknown option: " + arg);
         }
-        require(!bundle.empty() && (worker || !prompt.empty()), "A bundle and prompt are required; see --help");
+        require(!bundle.empty() && (worker || inspect || !prompt.empty()), "A bundle and prompt are required; see --help");
         gguf_init_params gp{true, nullptr};
         std::unique_ptr<gguf_context, decltype(&gguf_free)> gguf(gguf_init_from_file(bundle.c_str(), gp), gguf_free);
         require(bool(gguf), "Unable to open GGUF bundle");
         auto key = gguf_find_key(gguf.get(), "general.architecture");
         require(key >= 0 && std::string(gguf_get_val_str(gguf.get(), key)) == "gemma4-irodori", "Expected an OmniRice gemma4-irodori bundle");
+        if (inspect) {
+            int sensevoice = 0, irodori = 0;
+            for (int64_t i = 0; i < gguf_get_n_tensors(gguf.get()); ++i) {
+                const std::string name = gguf_get_tensor_name(gguf.get(), i);
+                if (name.rfind("sensevoice.", 0) == 0) ++sensevoice;
+                if (name.rfind("irodori.", 0) == 0) ++irodori;
+            }
+            Json assets = Json::object();
+            for (const char * name : {"gemma.gguf", "mmproj.gguf", "listener.json", "voice.json", "voice-tokenizer.json", "aiva.wav", "soul.md"})
+                assets[name] = gguf_find_tensor(gguf.get(), (std::string("assets.") + name).c_str()) >= 0;
+            send_line(Json::object({{"architecture", "gemma4-irodori"}, {"sensevoice_tensors", sensevoice},
+                                    {"irodori_tensors", irodori}, {"assets", assets}}));
+            return 0;
+        }
         auto region = [&](const char * name) {
             auto id = gguf_find_tensor(gguf.get(), name);
             require(id >= 0 && gguf_get_tensor_type(gguf.get(), id) == GGML_TYPE_I8, std::string("Missing byte asset: ") + name);

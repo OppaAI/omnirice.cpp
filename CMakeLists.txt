@@ -8,7 +8,7 @@ set(LLAMA_LIBRARY_DIR "${LLAMA_BUILD_DIR}/bin" CACHE PATH "Path to llama.cpp sha
 if(NOT EXISTS "${LLAMA_CPP_DIR}/common/chat.h")
   message(FATAL_ERROR "Set LLAMA_CPP_DIR to the compatible llama.cpp source checkout")
 endif()
-add_executable(omnirice src/omnirice.cpp)
+add_executable(omnirice src/omnirice.cpp src/irodori_bundle.cpp)
 target_include_directories(omnirice PRIVATE "${LLAMA_CPP_DIR}/include" "${LLAMA_CPP_DIR}/ggml/include" "${LLAMA_CPP_DIR}/tools/mtmd" "${LLAMA_CPP_DIR}/common" "${LLAMA_CPP_DIR}/src" "${LLAMA_CPP_DIR}/vendor")
 target_link_directories(omnirice PRIVATE "${LLAMA_LIBRARY_DIR}")
 target_link_libraries(omnirice PRIVATE llama-common mtmd llama ggml ggml-base)
