@@ -79,15 +79,6 @@ extern "C" char * omnirice_sensevoice_run(void * handle, const int16_t * pcm, si
     context->language_id = sense_voice_lang_id(language);
     std::string result;
     auto * state = context->state;
-    auto * debug_graph = silero_vad_build_graph(*context, *state);
-    for (int node_i = 0; node_i < ggml_graph_n_nodes(debug_graph); ++node_i) {
-        const auto * node = ggml_graph_node(debug_graph, node_i);
-        if (node->op == GGML_OP_MUL_MAT) {
-            std::fprintf(stderr, "vad matmul A[%lld,%lld] B[%lld,%lld] Bnb[%zu,%zu]\n",
-                (long long)node->src[0]->ne[0], (long long)node->src[0]->ne[1],
-                (long long)node->src[1]->ne[0], (long long)node->src[1]->ne[1], node->src[1]->nb[0], node->src[1]->nb[1]);
-        }
-    }
     std::vector<float> chunk(640, 0.0f);
     std::vector<std::pair<size_t, size_t>> segments;
     bool triggered = false;

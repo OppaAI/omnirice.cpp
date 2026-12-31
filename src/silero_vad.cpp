@@ -135,7 +135,7 @@ ggml_cgraph *silero_vad_build_graph(
                 ctx0,
                 ggml_add(ctx0, ggml_mul_mat(ctx0,
                                             model->decoder.lstm_weight_ih,
-                                            ggml_transpose(ctx0, cur)),
+                                            ggml_cont(ctx0, ggml_transpose(ctx0, cur))),
                          model->decoder.lstm_bias_ih),
 
                 ggml_add(ctx0, ggml_mul_mat(ctx0,

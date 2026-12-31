@@ -122,6 +122,8 @@ struct SpeechRuntime {
     speech_model * model = nullptr;
     int model_fd = -1;
     int voice_fd = -1;
+    std::string device;
+    std::string device_description;
     explicit SpeechRuntime(const std::string & bundle, int threads) {
         model_fd = omnirice_irodori_file(bundle);
         voice_fd = anonymous_asset(bundle, "assets.aiva.wav", "omnirice-voice");
@@ -131,10 +133,14 @@ struct SpeechRuntime {
         std::string speech_device;
         for (size_t i = 0; i < speech_device_count(); ++i) {
             speech_device_kind kind = SPEECH_DEVICE_CPU;
-            if (speech_device_get_kind(i, &kind) == SPEECH_OK && kind != SPEECH_DEVICE_CPU)
+            if (speech_device_get_kind(i, &kind) == SPEECH_OK && kind == SPEECH_DEVICE_GPU) {
                 speech_device = speech_device_name(i);
+                device_description = speech_device_description(i);
+            }
         }
         require(!speech_device.empty(), "speech.cpp cannot see a GPU for Irodori");
+        device = speech_device;
+        this->device_description = device_description;
         status = speech_load_params_set_device(params, speech_device.c_str());
         require(status == SPEECH_OK, std::string("Cannot select Irodori GPU ") + speech_device);
         speech_load_params_set_threads(params, threads);
@@ -335,12 +341,16 @@ struct Engine {
 #ifdef OMNIRICE_HAVE_SPEECH
         speech = std::make_unique<SpeechRuntime>(path, threads);
         status["irodori"] = "ok";
+        status["irodori_device"] = speech->device;
+        status["irodori_device_description"] = speech->device_description;
 #else
         status["irodori"] = "not-built";
 #endif
 #ifdef OMNIRICE_HAVE_SENSEVOICE
         sensevoice = std::make_unique<SenseVoiceRuntime>(path, threads);
         status["sensevoice"] = "ok";
+        status["sensevoice_device"] = "CUDA0";
+        status["sensevoice_vad"] = "ok";
 #else
         status["sensevoice"] = "not-built";
 #endif
