@@ -151,7 +151,7 @@ struct SpeechRuntime {
         require(status == SPEECH_OK && model, std::string("Cannot load bundled Irodori model: ") + speech_last_error());
         const std::string voice = "/proc/self/fd/" + std::to_string(voice_fd);
         std::fprintf(stderr, "omnirice: loading bundled Irodori reference voice\n");
-        status = speech_voice_add(model, "aiko", voice.c_str());
+        status = speech_voice_add(model, "bundled", voice.c_str());
         require(status == SPEECH_OK, std::string("Cannot load bundled Irodori voice: ") + speech_last_error());
         if (!voice_ref.empty()) {
             std::fprintf(stderr, "omnirice: loading custom Irodori reference WAV: %s\n", voice_ref.c_str());
@@ -178,7 +178,8 @@ struct SpeechRuntime {
             return 0;
         };
         auto status = speech_request_set_text(request, text.c_str());
-        if (status == SPEECH_OK) status = speech_request_set_string(request, SPEECH_OPT_VOICE, voice.c_str());
+        const std::string selected_voice = voice == "aiva" ? "bundled" : voice;
+        if (status == SPEECH_OK) status = speech_request_set_string(request, SPEECH_OPT_VOICE, selected_voice.c_str());
         if (status == SPEECH_OK) status = speech_synthesize(request, callback, &samples);
         speech_request_free(request);
         require(status == SPEECH_OK, std::string("Irodori synthesis failed: ") + speech_last_error());
@@ -561,7 +562,7 @@ int main(int argc, char ** argv) {
                         }
                         if (request.value("op", "") == "tts") {
 #ifdef OMNIRICE_HAVE_SPEECH
-                            send_line(engine.speech->synthesize(request.at("text").get<std::string>(), request.value("voice", "aiko")));
+                            send_line(engine.speech->synthesize(request.at("text").get<std::string>(), request.value("voice", "bundled")));
 #else
                             throw std::runtime_error("OmniRice was built without speech.cpp support");
 #endif

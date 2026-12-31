@@ -81,11 +81,12 @@ The parent application owns conversation policy, tool execution, and any HTTP
 interface. When built with speech.cpp and SenseVoice.cpp, the worker accepts
 `{"op":"asr","audio":"<base64 mono PCM WAV at 16 kHz>","language":"auto"}`
 and returns raw SenseVoice output in `raw`. Synthesis accepts
-`{"op":"tts","text":"...","voice":"aiko"}` and returns base64 WAV
+`{"op":"tts","text":"...","voice":"bundled"}` and returns base64 WAV
 audio in `audio`. Both operations use weights embedded in the same GGUF.
 Pass `--voice-ref WAV` at startup to add a WAV reference as the `custom`
 Irodori voice. Select it with `{"op":"tts","text":"...","voice":"custom"}`.
-The bundled Aiko voice remains available as `aiko`.
+The model runtime names the embedded reference `bundled`; demo persona names
+stay in the application layer.
 
 ## Model variants
 
