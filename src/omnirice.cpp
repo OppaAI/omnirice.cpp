@@ -124,7 +124,7 @@ struct SpeechRuntime {
     int voice_fd = -1;
     std::string device;
     std::string device_description;
-    explicit SpeechRuntime(const std::string & bundle, int threads) {
+    explicit SpeechRuntime(const std::string & bundle, int threads, const std::string & voice_ref) {
         model_fd = omnirice_irodori_file(bundle);
         voice_fd = anonymous_asset(bundle, "assets.aiva.wav", "omnirice-voice");
         speech_load_params * params = nullptr;
@@ -153,6 +153,12 @@ struct SpeechRuntime {
         std::fprintf(stderr, "omnirice: loading bundled Irodori reference voice\n");
         status = speech_voice_add(model, "aiko", voice.c_str());
         require(status == SPEECH_OK, std::string("Cannot load bundled Irodori voice: ") + speech_last_error());
+        if (!voice_ref.empty()) {
+            std::fprintf(stderr, "omnirice: loading custom Irodori reference WAV: %s\n", voice_ref.c_str());
+            status = speech_voice_add(model, "custom", voice_ref.c_str());
+            require(status == SPEECH_OK,
+                    std::string("Cannot load custom Irodori reference WAV: ") + speech_last_error());
+        }
     }
     ~SpeechRuntime() {
         if (model) speech_model_free(model);
@@ -339,10 +345,11 @@ struct Engine {
         status["gemma_audio"] = false;
         templates = common_chat_templates_init(model.get(), "");
 #ifdef OMNIRICE_HAVE_SPEECH
-        speech = std::make_unique<SpeechRuntime>(path, threads);
+        speech = std::make_unique<SpeechRuntime>(path, threads, config.value("voice_ref", ""));
         status["irodori"] = "ok";
         status["irodori_device"] = speech->device;
         status["irodori_device_description"] = speech->device_description;
+        status["irodori_custom_voice"] = !config.value("voice_ref", "").empty();
 #else
         status["irodori"] = "not-built";
 #endif
@@ -485,10 +492,10 @@ void send_line(const Json & value) {
 } // namespace
 
 int main(int argc, char ** argv) {
-    std::string bundle, prompt, device;
+    std::string bundle, prompt, device, voice_ref;
     bool worker = false, inspect = false;
     int threads = 4, ctx_size = 8192, gpu_layers = 0, max_tokens = 160;
-    auto usage = [] { std::cerr << "Usage: omnirice -m BUNDLE -p PROMPT [--device CUDA0] [-ngl N] [-c N] [-n N] [-t N]\n       omnirice --worker -m BUNDLE [--device CUDA0] [-ngl N] [-c N] [-t N]\n       omnirice --inspect -m BUNDLE\n"; };
+    auto usage = [] { std::cerr << "Usage: omnirice -m BUNDLE -p PROMPT [--device CUDA0] [--voice-ref WAV] [-ngl N] [-c N] [-n N] [-t N]\n       omnirice --worker -m BUNDLE [--device CUDA0] [--voice-ref WAV] [-ngl N] [-c N] [-t N]\n       omnirice --inspect -m BUNDLE\n"; };
     try {
         for (int i = 1; i < argc; ++i) {
             std::string arg = argv[i];
@@ -500,6 +507,7 @@ int main(int argc, char ** argv) {
             if (arg == "-m" || arg == "--model") bundle = value;
             else if (arg == "-p" || arg == "--prompt") prompt = value;
             else if (arg == "--device") device = value;
+            else if (arg == "--voice-ref") voice_ref = value;
             else if (arg == "-ngl") gpu_layers = std::stoi(value);
             else if (arg == "-c") ctx_size = std::stoi(value);
             else if (arg == "-n") max_tokens = std::stoi(value);
@@ -540,7 +548,8 @@ int main(int argc, char ** argv) {
         {
             Engine engine(Json::object({{"model", bundle}, {"bundle", bundle}, {"offset", decoder.first},
                 {"mmproj_offset", projector.first}, {"mmproj_length", projector.second},
-                {"threads", threads}, {"ctx_size", ctx_size}, {"gpu_layers", gpu_layers}, {"device", device}}));
+                {"threads", threads}, {"ctx_size", ctx_size}, {"gpu_layers", gpu_layers},
+                {"device", device}, {"voice_ref", voice_ref}}));
             if (worker) {
                 std::string line;
                 while (std::getline(std::cin, line)) {
