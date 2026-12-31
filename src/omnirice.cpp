@@ -237,6 +237,12 @@ struct Engine {
     mtmd::context_ptr media;
     common_chat_templates_ptr templates;
     Json status = Json::object();
+#ifdef OMNIRICE_HAVE_SPEECH
+    std::unique_ptr<SpeechRuntime> speech;
+#endif
+#ifdef OMNIRICE_HAVE_SENSEVOICE
+    std::unique_ptr<SenseVoiceRuntime> sensevoice;
+#endif
 
     explicit Engine(const Json & config) {
         auto mp = llama_model_default_params();
@@ -312,6 +318,18 @@ struct Engine {
         status["mmproj"] = params.device ? ggml_backend_dev_name(params.device) : "CPU";
         status["gemma_audio"] = false;
         templates = common_chat_templates_init(model.get(), "");
+#ifdef OMNIRICE_HAVE_SPEECH
+        speech = std::make_unique<SpeechRuntime>(path, threads);
+        status["irodori"] = "ok";
+#else
+        status["irodori"] = "not-built";
+#endif
+#ifdef OMNIRICE_HAVE_SENSEVOICE
+        sensevoice = std::make_unique<SenseVoiceRuntime>(path, threads);
+        status["sensevoice"] = "ok";
+#else
+        status["sensevoice"] = "not-built";
+#endif
         status["status"] = "ok";
     }
 
@@ -504,7 +522,24 @@ int main(int argc, char ** argv) {
                     try {
                         const auto request = Json::parse(line);
                         if (request.value("op", "") == "health") {
-                            send_line(Json::object({{"status", "ok"}}));
+                            send_line(engine.status);
+                            continue;
+                        }
+                        if (request.value("op", "") == "tts") {
+#ifdef OMNIRICE_HAVE_SPEECH
+                            send_line(engine.speech->synthesize(request.at("text").get<std::string>()));
+#else
+                            throw std::runtime_error("OmniRice was built without speech.cpp support");
+#endif
+                            continue;
+                        }
+                        if (request.value("op", "") == "asr") {
+#ifdef OMNIRICE_HAVE_SENSEVOICE
+                            const auto wav = base64::decode(request.at("audio").get<std::string>());
+                            send_line(engine.sensevoice->transcribe(wav, request.value("language", "auto")));
+#else
+                            throw std::runtime_error("OmniRice was built without SenseVoice support");
+#endif
                             continue;
                         }
                         auto reply = engine.chat(request);
