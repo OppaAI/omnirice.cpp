@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -90,6 +91,8 @@ extern "C" char * omnirice_sensevoice_run(void * handle, const int16_t * pcm, si
     auto params = sense_voice_full_default_params(SENSE_VOICE_SAMPLING_GREEDY);
     params.n_threads = threads;
     params.language = language;
+    params.greedy.best_of = 1;
+    params.beam_search.beam_size = 1;
     params.print_progress = false;
     params.print_timestamps = false;
     params.no_timestamps = true;
@@ -98,7 +101,9 @@ extern "C" char * omnirice_sensevoice_run(void * handle, const int16_t * pcm, si
     context->state->segmentIDs.clear();
     context->state->ids.clear();
     context->state->duration = static_cast<float>(n_samples) / 16000.0f;
+    std::fprintf(stderr, "omnirice: SenseVoice inference started (%zu samples)\n", n_samples);
     if (sense_voice_full_parallel(context, params, audio, static_cast<int>(audio.size()), 1) != 0) return nullptr;
+    std::fprintf(stderr, "omnirice: SenseVoice inference completed\n");
     std::string result;
     for (size_t i = 4; i < context->state->ids.size(); ++i) {
         const int id = context->state->ids[i];

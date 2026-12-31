@@ -92,6 +92,11 @@ download instructions:
 - **OppaAI** — OmniRice model packaging, this runtime, and integration work.
 - **Google DeepMind** — Gemma 4 base model and model architecture.
 - **ggml-org** — llama.cpp inference runtime and multimodal support.
+- **lovemefan and FunAudioLLM/Alibaba** — SenseVoice.cpp and the SenseVoice
+  model used for speech recognition.
+- **Aratako** — Irodori-TTS and the Semantic-DACVAE codec used for speech
+  synthesis.
+- **nyosegawa** — speech.cpp, the native Irodori runtime.
 
 The C++ source in this repository is licensed under the Apache License 2.0;
 see [LICENSE](LICENSE). Gemma 4 is also released under Apache 2.0. Model
