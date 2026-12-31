@@ -72,6 +72,9 @@ Tool calls are returned to the parent; the worker does not execute tools.
 
 ```sh
 ./build/omnirice --worker -m /path/to/omnirice.gguf -ngl 0 -c 8192 -t 4
+# Optionally register a reference WAV as the `custom` voice:
+./build/omnirice --worker -m /path/to/omnirice.gguf --device CUDA0 \
+  --voice-ref /path/to/reference.wav
 ```
 
 The parent application owns conversation policy, tool execution, and any HTTP
@@ -80,6 +83,9 @@ interface. When built with speech.cpp and SenseVoice.cpp, the worker accepts
 and returns raw SenseVoice output in `raw`. Synthesis accepts
 `{"op":"tts","text":"...","voice":"aiko"}` and returns base64 WAV
 audio in `audio`. Both operations use weights embedded in the same GGUF.
+Pass `--voice-ref WAV` at startup to add a WAV reference as the `custom`
+Irodori voice. Select it with `{"op":"tts","text":"...","voice":"custom"}`.
+The bundled Aiko voice remains available as `aiko`.
 
 ## Model variants
 
