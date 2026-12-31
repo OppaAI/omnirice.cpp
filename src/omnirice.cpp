@@ -128,7 +128,15 @@ struct SpeechRuntime {
         speech_load_params * params = nullptr;
         auto status = speech_load_params_new(&params);
         require(status == SPEECH_OK, "Cannot create speech load parameters");
-        speech_load_params_set_device(params, "cpu");
+        std::string speech_device;
+        for (size_t i = 0; i < speech_device_count(); ++i) {
+            speech_device_kind kind = SPEECH_DEVICE_CPU;
+            if (speech_device_get_kind(i, &kind) == SPEECH_OK && kind != SPEECH_DEVICE_CPU)
+                speech_device = speech_device_name(i);
+        }
+        require(!speech_device.empty(), "speech.cpp cannot see a GPU for Irodori");
+        status = speech_load_params_set_device(params, speech_device.c_str());
+        require(status == SPEECH_OK, std::string("Cannot select Irodori GPU ") + speech_device);
         speech_load_params_set_threads(params, threads);
         const std::string path = "/proc/self/fd/" + std::to_string(model_fd);
         std::fprintf(stderr, "omnirice: loading bundled Irodori runtime\n");

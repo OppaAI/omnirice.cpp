@@ -71,8 +71,9 @@ void free_context(sense_voice_context * context) {
 }
 
 extern "C" void * omnirice_sensevoice_load(const char * model_path, int threads) {
+    ggml_backend_load_all_from_path(OMNIRICE_SENSEVOICE_BACKEND_DIR);
     auto params = sense_voice_context_default_params();
-    params.use_gpu = false;
+    params.use_gpu = true;
     auto * context = sense_voice_init_with_params_no_state(model_path, params);
     if (context && !init_state_without_vad(context)) {
         free_context(context);
