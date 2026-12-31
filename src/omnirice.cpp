@@ -13,8 +13,7 @@
 #include "speech.h"
 #endif
 #ifdef OMNIRICE_HAVE_SENSEVOICE
-#include <fcntl.h>
-#include <sys/wait.h>
+#include <link.h>
 #endif
 #include <algorithm>
 #include <cerrno>
@@ -27,6 +26,7 @@
 #include <sstream>
 #include <vector>
 #include <cstring>
+#include <dlfcn.h>
 #include <sys/mman.h>
 #include <sys/sendfile.h>
 #include <unistd.h>
@@ -175,47 +175,58 @@ struct SpeechRuntime {
 #ifdef OMNIRICE_HAVE_SENSEVOICE
 struct SenseVoiceRuntime {
     int model_fd = -1;
+    void * library = nullptr;
+    void * context = nullptr;
     int threads_ = 4;
+    using Load = void * (*)(const char *, int);
+    using Run = char * (*)(void *, const int16_t *, size_t, const char *, int);
+    using FreeResult = void (*)(char *);
+    using Free = void (*)(void *);
+    Load load = nullptr; Run run = nullptr; FreeResult free_result = nullptr; Free free_context = nullptr;
     explicit SenseVoiceRuntime(const std::string & bundle, int threads) : threads_(threads) {
         model_fd = omnirice_sensevoice_file(bundle);
+        library = dlmopen(LM_ID_NEWLM, OMNIRICE_SENSEVOICE_LIB, RTLD_NOW | RTLD_LOCAL);
+        const char * error = library ? nullptr : dlerror();
+        require(library != nullptr, std::string("Cannot isolate SenseVoice runtime: ") + (error ? error : "unknown error"));
+        load = reinterpret_cast<Load>(dlsym(library, "omnirice_sensevoice_load"));
+        run = reinterpret_cast<Run>(dlsym(library, "omnirice_sensevoice_run"));
+        free_result = reinterpret_cast<FreeResult>(dlsym(library, "omnirice_sensevoice_result_free"));
+        free_context = reinterpret_cast<Free>(dlsym(library, "omnirice_sensevoice_free"));
+        require(load && run && free_result && free_context, "SenseVoice runtime API is incomplete");
+        const std::string path = "/proc/self/fd/" + std::to_string(model_fd);
+        context = load(path.c_str(), threads_);
+        require(context != nullptr, "Cannot load bundled SenseVoice model");
     }
     ~SenseVoiceRuntime() {
+        if (context && free_context) free_context(context);
+        if (library) dlclose(library);
         if (model_fd >= 0) close(model_fd);
     }
     Json transcribe(const std::string & bytes, const std::string & language) {
-        char audio_path[] = "/tmp/omnirice-asr-XXXXXX";
-        const int audio_fd = mkstemp(audio_path);
-        require(audio_fd >= 0, "Cannot create temporary ASR audio");
-        size_t written = 0;
-        while (written < bytes.size()) {
-            const auto count = write(audio_fd, bytes.data() + written, bytes.size() - written);
-            require(count > 0, "Cannot write ASR audio");
-            written += static_cast<size_t>(count);
+        const auto * p = reinterpret_cast<const unsigned char *>(bytes.data());
+        require(bytes.size() >= 44 && std::memcmp(bytes.data(), "RIFF", 4) == 0 && std::memcmp(bytes.data() + 8, "WAVE", 4) == 0,
+                "ASR audio must be a PCM WAV file");
+        size_t at = 12, data_at = 0, data_size = 0;
+        uint32_t rate = 0; uint16_t format = 0, channels = 0, bits = 0;
+        while (at + 8 <= bytes.size()) {
+            const uint32_t length = uint32_t(p[at+4]) | (uint32_t(p[at+5])<<8) | (uint32_t(p[at+6])<<16) | (uint32_t(p[at+7])<<24);
+            const size_t value = at + 8;
+            require(value + length <= bytes.size(), "Truncated PCM WAV");
+            if (!std::memcmp(p + at, "fmt ", 4) && length >= 16) {
+                format = p[value] | (uint16_t(p[value+1]) << 8); channels = p[value+2] | (uint16_t(p[value+3]) << 8);
+                rate = uint32_t(p[value+4]) | (uint32_t(p[value+5])<<8) | (uint32_t(p[value+6])<<16) | (uint32_t(p[value+7])<<24);
+                bits = p[value+14] | (uint16_t(p[value+15]) << 8);
+            } else if (!std::memcmp(p + at, "data", 4)) { data_at = value; data_size = length; }
+            at = value + length + (length & 1);
         }
-        close(audio_fd);
-        int pipefd[2];
-        require(pipe(pipefd) == 0, "Cannot create SenseVoice output pipe");
-        const int flags = fcntl(model_fd, F_GETFD);
-        fcntl(model_fd, F_SETFD, flags & ~FD_CLOEXEC);
-        const pid_t child = fork();
-        if (child == 0) {
-            dup2(pipefd[1], STDOUT_FILENO);
-            close(pipefd[0]); close(pipefd[1]);
-            const std::string model = "/proc/self/fd/" + std::to_string(model_fd);
-            execl(OMNIRICE_SENSEVOICE_BIN, OMNIRICE_SENSEVOICE_BIN, "-m", model.c_str(), "-l", language.c_str(),
-                  "-t", std::to_string(threads_).c_str(), audio_path, static_cast<char *>(nullptr));
-            _exit(127);
-        }
-        close(pipefd[1]);
-        std::string output;
-        char buffer[4096];
-        ssize_t count;
-        while ((count = read(pipefd[0], buffer, sizeof(buffer))) > 0) output.append(buffer, count);
-        close(pipefd[0]);
-        int result = 0;
-        waitpid(child, &result, 0);
-        unlink(audio_path);
-        require(WIFEXITED(result) && WEXITSTATUS(result) == 0, "Bundled SenseVoice recognition failed");
+        require(format == 1 && channels == 1 && bits == 16 && rate == 16000 && data_at && data_size % 2 == 0,
+                "ASR expects mono 16-bit PCM WAV at 16 kHz");
+        std::vector<int16_t> audio(data_size / 2);
+        for (size_t i = 0; i < audio.size(); ++i)
+            audio[i] = static_cast<int16_t>(p[data_at + i*2] | (uint16_t(p[data_at + i*2+1]) << 8));
+        char * raw = run(context, audio.data(), audio.size(), language.c_str(), threads_);
+        require(raw != nullptr, "Bundled SenseVoice recognition failed");
+        std::string output = "[0] "; output += raw; free_result(raw);
         return Json::object({{"raw", output}});
     }
 };
