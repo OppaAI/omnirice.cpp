@@ -25,14 +25,26 @@ if(SPEECH_CPP_DIR AND SPEECH_CPP_LIBRARY)
   target_compile_definitions(omnirice PRIVATE OMNIRICE_HAVE_SPEECH=1)
 endif()
 if(SENSEVOICE_CPP_DIR)
-  set(SENSE_VOICE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-  add_subdirectory("${SENSEVOICE_CPP_DIR}" "${CMAKE_BINARY_DIR}/sensevoice")
+  set(SENSEVOICE_C_SRC_DIR "${SENSEVOICE_CPP_DIR}/sense-voice/csrc")
+  add_library(sense-voice-core STATIC
+    "${SENSEVOICE_C_SRC_DIR}/common.cc"
+    "${SENSEVOICE_C_SRC_DIR}/sense-voice-frontend.cc"
+    "${SENSEVOICE_C_SRC_DIR}/fftsg.cc"
+    "${SENSEVOICE_C_SRC_DIR}/sense-voice-encoder.cc"
+    "${SENSEVOICE_C_SRC_DIR}/sense-voice-decoder.cc"
+    "${SENSEVOICE_C_SRC_DIR}/sense-voice.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/silero_vad.cpp")
+  target_include_directories(sense-voice-core PUBLIC
+    "${SENSEVOICE_C_SRC_DIR}" "${LLAMA_CPP_DIR}/ggml/include")
+  target_link_libraries(sense-voice-core PRIVATE
+    "${LLAMA_LIBRARY_DIR}/libggml.so" "${LLAMA_LIBRARY_DIR}/libggml-base.so")
   set_target_properties(sense-voice-core PROPERTIES POSITION_INDEPENDENT_CODE ON)
   add_library(omnirice-sensevoice SHARED src/sensevoice_runtime.cpp)
-  target_include_directories(omnirice-sensevoice PRIVATE "${SENSEVOICE_CPP_DIR}/sense-voice/csrc")
-  target_link_libraries(omnirice-sensevoice PRIVATE sense-voice-core ggml)
-  target_compile_definitions(omnirice-sensevoice PRIVATE OMNIRICE_SENSEVOICE_BACKEND_DIR="$<TARGET_FILE_DIR:ggml>")
-  set_target_properties(omnirice-sensevoice PROPERTIES BUILD_RPATH "${SENSEVOICE_CPP_DIR}/build/lib")
+  target_include_directories(omnirice-sensevoice PRIVATE "${SENSEVOICE_C_SRC_DIR}")
+  target_link_libraries(omnirice-sensevoice PRIVATE sense-voice-core
+    "${LLAMA_LIBRARY_DIR}/libggml.so" "${LLAMA_LIBRARY_DIR}/libggml-base.so")
+  target_compile_definitions(omnirice-sensevoice PRIVATE OMNIRICE_SENSEVOICE_BACKEND_DIR="${LLAMA_LIBRARY_DIR}")
+  set_target_properties(omnirice-sensevoice PROPERTIES BUILD_RPATH "${LLAMA_LIBRARY_DIR}")
   target_compile_definitions(omnirice PRIVATE OMNIRICE_SENSEVOICE_LIB="$<TARGET_FILE:omnirice-sensevoice>")
   target_compile_definitions(omnirice PRIVATE OMNIRICE_HAVE_SENSEVOICE=1)
   add_dependencies(omnirice omnirice-sensevoice)

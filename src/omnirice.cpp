@@ -193,7 +193,9 @@ struct SenseVoiceRuntime {
     Load load = nullptr; Run run = nullptr; FreeResult free_result = nullptr; Free free_context = nullptr;
     explicit SenseVoiceRuntime(const std::string & bundle, int threads) : threads_(threads) {
         model_fd = omnirice_sensevoice_file(bundle);
-        library = dlmopen(LM_ID_NEWLM, OMNIRICE_SENSEVOICE_LIB, RTLD_NOW | RTLD_LOCAL);
+        // Share the process GGML registry with llama.cpp so SenseVoice uses
+        // the already initialized CUDA backend instead of a second namespace.
+        library = dlopen(OMNIRICE_SENSEVOICE_LIB, RTLD_NOW | RTLD_LOCAL);
         const char * error = library ? nullptr : dlerror();
         require(library != nullptr, std::string("Cannot isolate SenseVoice runtime: ") + (error ? error : "unknown error"));
         load = reinterpret_cast<Load>(dlsym(library, "omnirice_sensevoice_load"));

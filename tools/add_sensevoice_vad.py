@@ -45,7 +45,8 @@ def main() -> None:
     writer = gguf.GGUFWriter(None, arch)
     writer.data_alignment = bundle.alignment
     for key, field in bundle.fields.items():
-        if key == "general.architecture":
+        # GGUFWriter creates these bookkeeping fields itself.
+        if key.startswith("GGUF.") or key == "general.architecture":
             continue
         value_type = field.types[0]
         if value_type == gguf.GGUFValueType.ARRAY:
