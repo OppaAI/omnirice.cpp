@@ -1,10 +1,12 @@
 # OmniRice.cpp
 
 A small native C++ runtime for the OmniRice E4B GGUF bundle. It loads the
-Gemma 4 decoder and vision projector embedded in the bundle and provides
+Gemma 4 decoder, vision projector, SenseVoice recognizer, and Irodori-TTS
+model and bundled voice from the bundle and provides
 single-prompt and persistent JSON Lines inference modes. The persistent worker
 accepts chat messages, optional images, and tool schemas; it returns a
-chat-completion-shaped JSON response for a parent application to handle.
+chat-completion-shaped JSON response for a parent application to handle. Its
+worker protocol also provides in-process speech recognition and synthesis.
 
 The runtime is written in C++17 and has no Python runtime dependency. It links
 against shared libraries from a matching llama.cpp build. The worker is used by
@@ -15,6 +17,8 @@ the local Omni Demo project for assistant inference.
 - Linux, a C++17 compiler, and CMake 3.18 or later.
 - A llama.cpp checkout and shared-library build compatible with commit
   `43f93ee8f1614e5d9b8af3ffa3be8af5c21d8100`.
+- The speech.cpp v4 shared library and SenseVoice.cpp source checkout for the
+  worker's optional speech operations.
 - An OmniRice `gemma4-irodori` GGUF bundle. Model weights are distributed
   separately from this source repository.
 
@@ -27,7 +31,10 @@ revisions.
 ```sh
 cmake -S . -B build \
   -DLLAMA_CPP_DIR=/path/to/llama.cpp \
-  -DLLAMA_BUILD_DIR=/path/to/llama.cpp/build
+  -DLLAMA_BUILD_DIR=/path/to/llama.cpp/build \
+  -DSPEECH_CPP_DIR=/path/to/speech-runtime \
+  -DSPEECH_CPP_LIBRARY=/path/to/libspeech.so.4 \
+  -DSENSEVOICE_CPP_DIR=/path/to/SenseVoice.cpp
 cmake --build build -j
 ```
 
@@ -66,8 +73,12 @@ Tool calls are returned to the parent; the worker does not execute tools.
 ./build/omnirice --worker -m /path/to/omnirice.gguf -ngl 0 -c 8192 -t 4
 ```
 
-The parent application owns conversation policy, tool execution, speech
-recognition, speech synthesis, and any HTTP interface.
+The parent application owns conversation policy, tool execution, and any HTTP
+interface. When built with speech.cpp and SenseVoice.cpp, the worker accepts
+`{"op":"asr","audio":"<base64 mono PCM WAV at 16 kHz>","language":"auto"}`
+and returns raw SenseVoice output in `raw`. Synthesis accepts
+`{"op":"tts","text":"...","voice":"aiko"}` and returns base64 WAV
+audio in `audio`. Both operations use weights embedded in the same GGUF.
 
 ## Model variants
 

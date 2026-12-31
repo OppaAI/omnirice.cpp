@@ -145,7 +145,7 @@ struct SpeechRuntime {
         if (voice_fd >= 0) close(voice_fd);
         if (model_fd >= 0) close(model_fd);
     }
-    Json synthesize(const std::string & text) {
+    Json synthesize(const std::string & text, const std::string & voice) {
         speech_request * request = nullptr;
         require(speech_request_new(model, &request) == SPEECH_OK, "Cannot create Irodori request");
         struct Samples { std::string pcm; } samples;
@@ -158,7 +158,7 @@ struct SpeechRuntime {
             return 0;
         };
         auto status = speech_request_set_text(request, text.c_str());
-        if (status == SPEECH_OK) status = speech_request_set_string(request, SPEECH_OPT_VOICE, "aiko");
+        if (status == SPEECH_OK) status = speech_request_set_string(request, SPEECH_OPT_VOICE, voice.c_str());
         if (status == SPEECH_OK) status = speech_synthesize(request, callback, &samples);
         speech_request_free(request);
         require(status == SPEECH_OK, std::string("Irodori synthesis failed: ") + speech_last_error());
@@ -532,7 +532,7 @@ int main(int argc, char ** argv) {
                         }
                         if (request.value("op", "") == "tts") {
 #ifdef OMNIRICE_HAVE_SPEECH
-                            send_line(engine.speech->synthesize(request.at("text").get<std::string>()));
+                            send_line(engine.speech->synthesize(request.at("text").get<std::string>(), request.value("voice", "aiko")));
 #else
                             throw std::runtime_error("OmniRice was built without speech.cpp support");
 #endif
