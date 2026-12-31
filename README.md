@@ -34,7 +34,8 @@ cmake -S . -B build \
   -DLLAMA_BUILD_DIR=/path/to/llama.cpp/build \
   -DSPEECH_CPP_DIR=/path/to/speech-runtime \
   -DSPEECH_CPP_LIBRARY=/path/to/libspeech.so.4 \
-  -DSENSEVOICE_CPP_DIR=/path/to/SenseVoice.cpp
+  -DSENSEVOICE_CPP_DIR=/path/to/SenseVoice.cpp \
+  -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86
 cmake --build build -j
 ```
 
@@ -43,7 +44,7 @@ By default, CMake looks for shared libraries in
 The executable records this directory as its runtime search path. When moving
 the executable, provide compatible shared libraries and configure
 `LD_LIBRARY_PATH`. CUDA inference requires a CUDA-enabled llama.cpp build and
-compatible drivers. The embedded projector currently uses Linux
+compatible drivers. Set `CMAKE_CUDA_ARCHITECTURES=86` for RTX 3060 cards. The embedded projector currently uses Linux
 `memfd_create`.
 
 ## Command-line inference

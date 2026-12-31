@@ -1,57 +1,36 @@
 #include "sense-voice.h"
 #include "sense-voice-encoder.h"
-#include "sense-voice-decoder.h"
 #include "silero-vad.h"
+#include <ggml-alloc.h>
 
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <functional>
 #include <cstdio>
 #include <string>
 #include <vector>
 
 namespace {
-constexpr int MAX_NODES = 8192;
-constexpr int FEATURES_DIM = 560;
-
-bool schedule(sense_voice_sched & target, sense_voice_state & state,
-              const std::function<ggml_cgraph *()> & build) {
-    auto & backends = state.backends;
-    target.sched = ggml_backend_sched_new(backends.data(), nullptr, backends.size(), MAX_NODES, false, true);
-    if (!target.sched) return false;
-    target.meta.resize(ggml_tensor_overhead() * MAX_NODES + ggml_graph_overhead());
-    if (!ggml_backend_sched_alloc_graph(target.sched, build())) return false;
-    ggml_backend_sched_reset(target.sched);
-    return true;
-}
-
-bool init_state_without_vad(sense_voice_context * context) {
-    auto * state = new sense_voice_state;
-    context->state = state;
-    auto * cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-    if (!cpu) return false;
-    auto backend = ggml_backend_dev_init(cpu, nullptr);
-    if (!backend) return false;
-    state->backends.push_back(backend);
-    auto & cache = state->kv_pad;
-    const int n_ctx = GGML_PAD(context->model.hparams.n_audio_ctx, 256);
-    const int64_t n = context->model.hparams.n_encoder_hidden_state * n_ctx;
-    cache.head = 0; cache.size = n_ctx; cache.cells.resize(n_ctx);
-    cache.ctx = ggml_init({2 * ggml_tensor_overhead(), nullptr, true});
-    if (!cache.ctx) return false;
-    cache.k = ggml_new_tensor_1d(cache.ctx, context->itype, n);
-    cache.v = ggml_new_tensor_1d(cache.ctx, context->itype, n);
-    cache.buffer = ggml_backend_alloc_ctx_tensors(cache.ctx, backend);
-    if (!cache.buffer) return false;
-    ggml_backend_buffer_clear(cache.buffer, 0);
-
-    state->feature.n_len = 20;
-    state->feature.ctx = ggml_init({ggml_tensor_overhead(), nullptr, true});
-    if (!state->feature.ctx) return false;
-    state->feature.tensor = ggml_new_tensor_2d(state->feature.ctx, GGML_TYPE_F32, FEATURES_DIM, state->feature.n_len);
-    if (!schedule(state->sched_encode, *state, [&] { return sense_voice_build_graph_encoder(*context, *state); })) return false;
-    if (!schedule(state->sched_decode, *state, [&] { return sense_voice_build_graph_ctc_decoder(*context, *state); })) return false;
+bool init_vad_state(sense_voice_state * state) {
+    constexpr size_t MEMORY = 2048;
+    constexpr int DIM = 128;
+    state->vad_ctx = ggml_init({MEMORY, nullptr, true});
+    if (!state->vad_ctx) return false;
+    state->vad_lstm_context = ggml_new_tensor_1d(state->vad_ctx, GGML_TYPE_F32, DIM);
+    state->vad_lstm_hidden_state = ggml_new_tensor_1d(state->vad_ctx, GGML_TYPE_F32, DIM);
+    auto backend = state->backends.front();
+    state->vad_lstm_context_buffer = ggml_backend_alloc_buffer(
+        backend, ggml_nbytes(state->vad_lstm_context) + ggml_backend_get_alignment(backend));
+    state->vad_lstm_hidden_state_buffer = ggml_backend_alloc_buffer(
+        backend, ggml_nbytes(state->vad_lstm_hidden_state) + ggml_backend_get_alignment(backend));
+    if (!state->vad_lstm_context_buffer || !state->vad_lstm_hidden_state_buffer) return false;
+    auto context_alloc = ggml_tallocr_new(state->vad_lstm_context_buffer);
+    auto hidden_alloc = ggml_tallocr_new(state->vad_lstm_hidden_state_buffer);
+    ggml_tallocr_alloc(&context_alloc, state->vad_lstm_context);
+    ggml_tallocr_alloc(&hidden_alloc, state->vad_lstm_hidden_state);
+    std::vector<float> zeros(DIM, 0.0f);
+    ggml_backend_tensor_set(state->vad_lstm_context, zeros.data(), 0, zeros.size() * sizeof(float));
+    ggml_backend_tensor_set(state->vad_lstm_hidden_state, zeros.data(), 0, zeros.size() * sizeof(float));
     return true;
 }
 
@@ -74,8 +53,8 @@ extern "C" void * omnirice_sensevoice_load(const char * model_path, int threads)
     ggml_backend_load_all_from_path(OMNIRICE_SENSEVOICE_BACKEND_DIR);
     auto params = sense_voice_context_default_params();
     params.use_gpu = true;
-    auto * context = sense_voice_init_with_params_no_state(model_path, params);
-    if (context && !init_state_without_vad(context)) {
+    auto * context = sense_voice_small_init_from_file_with_params(model_path, params);
+    if (context && !init_vad_state(context->state)) {
         free_context(context);
         return nullptr;
     }
@@ -87,8 +66,8 @@ extern "C" char * omnirice_sensevoice_run(void * handle, const int16_t * pcm, si
                                             const char * language, int threads) {
     auto * context = static_cast<sense_voice_context *>(handle);
     if (!context || !pcm || !n_samples) return nullptr;
-    std::vector<double> audio(n_samples);
-    for (size_t i = 0; i < n_samples; ++i) audio[i] = static_cast<double>(pcm[i]) / 32768.0;
+    if (sense_voice_lang_id(language) < 0) return nullptr;
+    context->language_id = sense_voice_lang_id(language);
     auto params = sense_voice_full_default_params(SENSE_VOICE_SAMPLING_GREEDY);
     params.n_threads = threads;
     params.language = language;
@@ -98,19 +77,49 @@ extern "C" char * omnirice_sensevoice_run(void * handle, const int16_t * pcm, si
     params.print_timestamps = false;
     params.no_timestamps = true;
     context->language_id = sense_voice_lang_id(language);
-    context->state->result_all.clear();
-    context->state->segmentIDs.clear();
-    context->state->ids.clear();
-    context->state->duration = static_cast<float>(n_samples) / 16000.0f;
-    std::fprintf(stderr, "omnirice: SenseVoice inference started (%zu samples)\n", n_samples);
-    if (sense_voice_full_parallel(context, params, audio, static_cast<int>(audio.size()), 1) != 0) return nullptr;
-    std::fprintf(stderr, "omnirice: SenseVoice inference completed\n");
     std::string result;
-    for (size_t i = 4; i < context->state->ids.size(); ++i) {
-        const int id = context->state->ids[i];
-        if (!id || (i > 0 && context->state->ids[i - 1] == id)) continue;
-        const auto found = context->vocab.id_to_token.find(id);
-        if (found != context->vocab.id_to_token.end()) result += found->second;
+    auto * state = context->state;
+    std::vector<float> chunk(640, 0.0f);
+    std::vector<std::pair<size_t, size_t>> segments;
+    bool triggered = false;
+    size_t start = 0, last_voice = 0;
+    for (size_t i = 0; i < n_samples; i += 512) {
+        std::fill(chunk.begin(), chunk.end(), 0.0f);
+        const size_t pad = i + 512 <= n_samples ? 0 : i + 512 - n_samples;
+        for (int j = static_cast<int>(i) - 64; j < static_cast<int>(i) + 512; ++j) {
+            const int dest = j - static_cast<int>(i) + 64;
+            if (dest < 0 || dest >= 576) continue;
+            if (j > 0 && j < static_cast<int>(i) + 576 - static_cast<int>(pad) && j < static_cast<int>(n_samples))
+                chunk[dest] = static_cast<float>(pcm[j]) / 32768.0f;
+        }
+        for (int j = 576; j < 640; ++j) chunk[j] = chunk[2 * 576 - j - 2];
+        float probability = 0.0f;
+        if (!silero_vad_encode_internal(*context, *state, chunk, threads, probability)) return nullptr;
+        if (probability >= 0.5f) {
+            if (!triggered) { triggered = true; start = i > 400 ? i - 400 : 0; }
+            last_voice = std::min(n_samples, i + 512);
+        } else if (triggered && probability < 0.35f && i > last_voice + 1600) {
+            const size_t end = std::min(n_samples, last_voice + 400);
+            if (end > start && end - start >= 4000) segments.emplace_back(start, end);
+            triggered = false;
+        }
+    }
+    if (triggered) {
+        const size_t end = std::min(n_samples, last_voice + 400);
+        if (end > start && end - start >= 4000) segments.emplace_back(start, end);
+    }
+    for (const auto & [begin, end] : segments) {
+        std::vector<double> audio(end - begin);
+        for (size_t i = begin; i < end; ++i) audio[i - begin] = static_cast<double>(pcm[i]) / 32768.0;
+        state->result_all.clear(); state->segmentIDs.clear(); state->ids.clear();
+        state->duration = static_cast<float>(audio.size()) / 16000.0f;
+        if (sense_voice_full_parallel(context, params, audio, static_cast<int>(audio.size()), 1) != 0) return nullptr;
+        for (size_t i = 4; i < state->ids.size(); ++i) {
+            const int id = state->ids[i];
+            if (!id || (i > 0 && state->ids[i - 1] == id)) continue;
+            const auto found = context->vocab.id_to_token.find(id);
+            if (found != context->vocab.id_to_token.end()) result += found->second;
+        }
     }
     auto * output = static_cast<char *>(std::malloc(result.size() + 1));
     if (!output) return nullptr;
