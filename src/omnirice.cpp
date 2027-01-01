@@ -541,7 +541,9 @@ int main(int argc, char ** argv) {
         std::unique_ptr<gguf_context, decltype(&gguf_free)> gguf(gguf_init_from_file(bundle.c_str(), gp), gguf_free);
         require(bool(gguf), "Unable to open GGUF bundle");
         auto key = gguf_find_key(gguf.get(), "general.architecture");
-        require(key >= 0 && std::string(gguf_get_val_str(gguf.get(), key)) == "gemma4-irodori", "Expected an OmniRice gemma4-irodori bundle");
+        require(key >= 0, "Missing bundle architecture");
+        const std::string architecture = gguf_get_val_str(gguf.get(), key);
+        require(architecture == "omnirice" || architecture == "gemma4-irodori", "Expected an OmniRice bundle");
         if (inspect) {
             int sensevoice = 0, irodori = 0;
             for (int64_t i = 0; i < gguf_get_n_tensors(gguf.get()); ++i) {
@@ -552,7 +554,7 @@ int main(int argc, char ** argv) {
             Json assets = Json::object();
             for (const char * name : {"gemma.gguf", "mmproj.gguf", "listener.json", "voice.json", "voice-tokenizer.json", "aiva.wav", "soul.md"})
                 assets[name] = gguf_find_tensor(gguf.get(), (std::string("assets.") + name).c_str()) >= 0;
-            send_line(Json::object({{"architecture", "gemma4-irodori"}, {"sensevoice_tensors", sensevoice},
+            send_line(Json::object({{"architecture", architecture}, {"sensevoice_tensors", sensevoice},
                                     {"irodori_tensors", irodori}, {"assets", assets}}));
             return 0;
         }
