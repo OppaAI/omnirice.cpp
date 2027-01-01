@@ -123,9 +123,12 @@ int omnirice_irodori_file(const std::string & bundle) {
                                output_name.size() >= 7 && output_name.compare(output_name.size() - 7, 7, ".weight") == 0 &&
                                (ggml_n_dims(original) == 3 || output_name == "codec.dec.conv_out.weight");
         const bool up = output_name.find(".up.weight") != std::string::npos;
+        check(original->type == GGML_TYPE_F32 || original->type == GGML_TYPE_BF16,
+              "Unsupported Irodori tensor type for " + name);
+        const auto output_type = original->type == GGML_TYPE_BF16 ? GGML_TYPE_F32 : original->type;
         auto * copy = transpose
-            ? ggml_new_tensor_3d(tensors.get(), original->type, up ? original->ne[2] : original->ne[1], up ? original->ne[1] : original->ne[2], original->ne[0])
-            : ggml_dup_tensor(tensors.get(), original);
+            ? ggml_new_tensor_3d(tensors.get(), output_type, up ? original->ne[2] : original->ne[1], up ? original->ne[1] : original->ne[2], original->ne[0])
+            : ggml_new_tensor(tensors.get(), output_type, GGML_MAX_DIMS, original->ne);
         check(gguf_find_tensor(target.get(), output_name.c_str()) < 0, "Duplicate Irodori tensor " + output_name);
         ggml_set_name(copy, output_name.c_str());
         gguf_add_tensor(target.get(), copy);
@@ -152,10 +155,16 @@ int omnirice_irodori_file(const std::string & bundle) {
                                    output_name.size() >= 7 && output_name.compare(output_name.size() - 7, 7, ".weight") == 0 &&
                                    (ggml_n_dims(original) == 3 || output_name == "codec.dec.conv_out.weight");
             if (transpose) {
-                check(original->type == GGML_TYPE_F32, "Expected float32 codec convolution");
-                std::vector<float> source_data(left / sizeof(float));
+                const size_t count = ggml_nelements(original);
+                std::vector<float> source_data(count);
                 std::vector<float> output_data(source_data.size());
-                check(pread(fileno(input.get()), source_data.data(), left, offset) == static_cast<ssize_t>(left), "Cannot read codec tensor");
+                if (original->type == GGML_TYPE_BF16) {
+                    std::vector<ggml_bf16_t> raw(count);
+                    check(pread(fileno(input.get()), raw.data(), left, offset) == static_cast<ssize_t>(left), "Cannot read codec tensor");
+                    ggml_bf16_to_fp32_row(raw.data(), source_data.data(), count);
+                } else {
+                    check(pread(fileno(input.get()), source_data.data(), left, offset) == static_cast<ssize_t>(left), "Cannot read codec tensor");
+                }
                 const size_t kernel = original->ne[0], input_channels = original->ne[1], output_channels = original->ne[2];
                 const bool up = output_name.find(".up.weight") != std::string::npos;
                 for (size_t k = 0; k < kernel; ++k)
@@ -163,7 +172,25 @@ int omnirice_irodori_file(const std::string & bundle) {
                         for (size_t c = 0; c < input_channels; ++c)
                             output_data[up ? (k * input_channels + c) * output_channels + o
                                            : (k * output_channels + o) * input_channels + c] = source_data[(o * input_channels + c) * kernel + k];
-                check(std::fwrite(output_data.data(), 1, left, output.get()) == left && std::fflush(output.get()) == 0, "Cannot write codec tensor");
+                const size_t bytes = output_data.size() * sizeof(float);
+                check(std::fwrite(output_data.data(), 1, bytes, output.get()) == bytes && std::fflush(output.get()) == 0, "Cannot write codec tensor");
+                continue;
+            }
+            if (original->type == GGML_TYPE_BF16) {
+                constexpr size_t chunk_elements = 1024 * 1024;
+                std::vector<ggml_bf16_t> raw(chunk_elements);
+                std::vector<float> converted(chunk_elements);
+                while (left) {
+                    const size_t bytes = std::min(left, chunk_elements * sizeof(ggml_bf16_t));
+                    check(bytes % sizeof(ggml_bf16_t) == 0, "Invalid BF16 tensor size");
+                    check(pread(fileno(input.get()), raw.data(), bytes, offset) == static_cast<ssize_t>(bytes), "Cannot read Irodori tensor");
+                    const size_t count = bytes / sizeof(ggml_bf16_t);
+                    ggml_bf16_to_fp32_row(raw.data(), converted.data(), count);
+                    check(std::fwrite(converted.data(), sizeof(float), count, output.get()) == count, "Cannot write Irodori tensor");
+                    offset += bytes;
+                    left -= bytes;
+                }
+                check(std::fflush(output.get()) == 0, "Cannot flush Irodori tensor");
                 continue;
             }
             while (left) {

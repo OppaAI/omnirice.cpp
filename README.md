@@ -19,7 +19,7 @@ the local Omni Demo project for assistant inference.
   `43f93ee8f1614e5d9b8af3ffa3be8af5c21d8100`.
 - The speech.cpp v4 shared library and SenseVoice.cpp source checkout for the
   worker's optional speech operations.
-- An OmniRice `gemma4-irodori` GGUF bundle. Model weights are distributed
+- An OmniRice `omnirice` or legacy `gemma4-irodori` GGUF bundle. Model weights are distributed
   separately from this source repository.
 
 Use the same llama.cpp revision for headers and shared libraries. The build
@@ -87,6 +87,10 @@ Pass `--voice-ref WAV` at startup to add a WAV reference as the `custom`
 Irodori voice. Select it with `{"op":"tts","text":"...","voice":"custom"}`.
 The model runtime names the embedded reference `bundled`; demo persona names
 stay in the application layer.
+
+BF16 Irodori weights are converted to F32 in an anonymous in-memory file when
+loading the native speech backend. This keeps the bundle smaller on disk but
+does not reduce the backend's F32 weight memory requirements.
 
 ## Model variants
 
