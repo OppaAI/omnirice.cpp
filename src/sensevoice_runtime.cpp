@@ -79,6 +79,9 @@ extern "C" char * omnirice_sensevoice_run(void * handle, const int16_t * pcm, si
     context->language_id = sense_voice_lang_id(language);
     std::string result;
     auto * state = context->state;
+    constexpr float zeros[128]{};
+    ggml_backend_tensor_set(state->vad_lstm_context, zeros, 0, sizeof(zeros));
+    ggml_backend_tensor_set(state->vad_lstm_hidden_state, zeros, 0, sizeof(zeros));
     std::vector<float> chunk(640, 0.0f);
     std::vector<std::pair<size_t, size_t>> segments;
     bool triggered = false;
@@ -118,19 +121,34 @@ extern "C" char * omnirice_sensevoice_run(void * handle, const int16_t * pcm, si
         std::fprintf(stderr, "[omnirice-asr] VAD found no segment, transcribing whole clip\n");
         segments.emplace_back(0, n_samples);
     }
-    for (const auto & [begin, end] : segments) {
+    auto decode = [&](size_t begin, size_t end) {
         std::vector<double> audio(end - begin);
         for (size_t i = begin; i < end; ++i) audio[i - begin] = static_cast<double>(pcm[i]) / 32768.0;
         state->result_all.clear(); state->segmentIDs.clear(); state->ids.clear();
         state->duration = static_cast<float>(audio.size()) / 16000.0f;
-        if (sense_voice_full_parallel(context, params, audio, static_cast<int>(audio.size()), 1) != 0) return nullptr;
-        std::fprintf(stderr, "[omnirice-asr] segment %zu-%zu ids=%zu\n", begin, end, state->ids.size());
-        for (size_t i = 4; i < state->ids.size(); ++i) {
+        if (sense_voice_full_parallel(context, params, audio, static_cast<int>(audio.size()), 1) != 0) return false;
+        std::string text;
+        std::string language_token;
+        for (size_t i = 0; i < state->ids.size(); ++i) {
             const int id = state->ids[i];
             if (!id || (i > 0 && state->ids[i - 1] == id)) continue;
             const auto found = context->vocab.id_to_token.find(id);
-            if (found != context->vocab.id_to_token.end()) result += found->second;
+            if (found == context->vocab.id_to_token.end()) continue;
+            const auto & token = found->second;
+            if (i >= 4) text += token;
+            else if (token == "<|en|>" || token == "<|ja|>" || token == "<|zh|>" ||
+                     token == "<|yue|>" || token == "<|ko|>") language_token = token;
         }
+        if (!text.empty()) result += language_token + text + " ";
+        return true;
+    };
+    for (const auto & [begin, end] : segments) {
+        if (!decode(begin, end)) return nullptr;
+    }
+    const bool already_decoded_whole_clip = segments.size() == 1 &&
+        segments.front().first == 0 && segments.front().second == n_samples;
+    if (result.empty() && n_samples >= 4000 && !already_decoded_whole_clip) {
+        if (!decode(0, n_samples)) return nullptr;
     }
     auto * output = static_cast<char *>(std::malloc(result.size() + 1));
     if (!output) return nullptr;

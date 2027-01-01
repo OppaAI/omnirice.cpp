@@ -165,17 +165,41 @@ struct SpeechRuntime {
         if (voice_fd >= 0) close(voice_fd);
         if (model_fd >= 0) close(model_fd);
     }
-    Json synthesize(const std::string & text, const std::string & voice) {
+    static Json encode_wav(const std::string & pcm) {
+        std::string wav = "RIFF";
+        append_u32(wav, static_cast<uint32_t>(36 + pcm.size()));
+        wav += "WAVEfmt "; append_u32(wav, 16); wav += std::string("\1\0\1\0", 4);
+        append_u32(wav, 48000); append_u32(wav, 96000); wav += std::string("\2\0\x10\0", 4);
+        wav += "data"; append_u32(wav, static_cast<uint32_t>(pcm.size())); wav += pcm;
+        return Json::object({{"audio", base64_encode(wav)}, {"sample_rate", 48000}});
+    }
+
+    static void send_audio(const std::string & pcm) {
+        auto chunk = encode_wav(pcm);
+        chunk["event"] = "audio";
+        std::cout << chunk.dump_safe() << std::endl;
+    }
+
+    Json synthesize(const std::string & text, const std::string & voice, bool stream) {
         speech_request * request = nullptr;
         require(speech_request_new(model, &request) == SPEECH_OK, "Cannot create Irodori request");
-        struct Samples { std::string pcm; } samples;
+        struct Samples { std::string pcm; bool stream; } samples{{}, stream};
         auto callback = [](const float * input, size_t count, void * user) -> int {
-            auto & out = static_cast<Samples *>(user)->pcm;
-            for (size_t i = 0; i < count; ++i) {
-                const auto sample = static_cast<int16_t>(std::lrint(std::clamp(input[i], -1.0f, 1.0f) * 32767.0f));
-                out.push_back(static_cast<char>(sample & 255)); out.push_back(static_cast<char>((sample >> 8) & 255));
+            auto & state = *static_cast<Samples *>(user);
+            try {
+                for (size_t i = 0; i < count; ++i) {
+                    const auto sample = static_cast<int16_t>(std::lrint(std::clamp(input[i], -1.0f, 1.0f) * 32767.0f));
+                    state.pcm.push_back(static_cast<char>(sample & 255));
+                    state.pcm.push_back(static_cast<char>((sample >> 8) & 255));
+                }
+                if (state.stream && state.pcm.size() >= 48000) {
+                    send_audio(state.pcm);
+                    state.pcm.clear();
+                }
+                return 0;
+            } catch (...) {
+                return 1;
             }
-            return 0;
         };
         auto status = speech_request_set_text(request, text.c_str());
         const std::string selected_voice = voice == "aiva" ? "bundled" : voice;
@@ -183,12 +207,9 @@ struct SpeechRuntime {
         if (status == SPEECH_OK) status = speech_synthesize(request, callback, &samples);
         speech_request_free(request);
         require(status == SPEECH_OK, std::string("Irodori synthesis failed: ") + speech_last_error());
-        std::string wav = "RIFF";
-        append_u32(wav, static_cast<uint32_t>(36 + samples.pcm.size()));
-        wav += "WAVEfmt "; append_u32(wav, 16); wav += std::string("\1\0\1\0", 4);
-        append_u32(wav, 48000); append_u32(wav, 96000); wav += std::string("\2\0\x10\0", 4);
-        wav += "data"; append_u32(wav, static_cast<uint32_t>(samples.pcm.size())); wav += samples.pcm;
-        return Json::object({{"audio", base64_encode(wav)}, {"sample_rate", 48000}});
+        if (!stream) return encode_wav(samples.pcm);
+        if (!samples.pcm.empty()) send_audio(samples.pcm);
+        return Json::object({{"event", "done"}});
     }
 };
 #endif
@@ -562,7 +583,7 @@ int main(int argc, char ** argv) {
                         }
                         if (request.value("op", "") == "tts") {
 #ifdef OMNIRICE_HAVE_SPEECH
-                            send_line(engine.speech->synthesize(request.at("text").get<std::string>(), request.value("voice", "bundled")));
+                            send_line(engine.speech->synthesize(request.at("text").get<std::string>(), request.value("voice", "bundled"), request.value("stream", false)));
 #else
                             throw std::runtime_error("OmniRice was built without speech.cpp support");
 #endif
