@@ -1,5 +1,10 @@
 # OmniRice.cpp
 
+[![OmniRice demo video](https://img.youtube.com/vi/JI9FKbH8m30/maxresdefault.jpg)](https://www.youtube.com/watch?v=JI9FKbH8m30)
+
+▶ **Demo video (11 min):** [OmniRice 0.1 — Ears, Brain and Mouth in One GGUF File](https://www.youtube.com/watch?v=JI9FKbH8m30)  
+Japanese + English voice conversation, live tool call, running locally through [Omni-Demo](https://github.com/OppaAI/Omni-Demo) on this runtime. Model: [OppaAI/OmniRice-0.1-E4B-GGUF](https://huggingface.co/OppaAI/OmniRice-0.1-E4B-GGUF).
+
 A small native C++ runtime for the OmniRice E4B GGUF bundle. It loads the
 Gemma 4 decoder, vision projector, SenseVoice recognizer, and Irodori-TTS
 model and bundled voice from the bundle and provides
@@ -10,7 +15,7 @@ worker protocol also provides in-process speech recognition and synthesis.
 
 The runtime is written in C++17 and has no Python runtime dependency. It links
 against shared libraries from a matching llama.cpp build. The worker is used by
-the local Omni Demo project for assistant inference.
+the local [Omni-Demo](https://github.com/OppaAI/Omni-Demo) project for assistant inference.
 
 ## Requirements
 
@@ -94,8 +99,8 @@ does not reduce the backend's F32 weight memory requirements.
 
 ## Model variants
 
-OmniRice 0.1 E4B bundles are available as BF16, Q4_K_M, and IQ4_XS GGUF
-exports. Use the model card for the exact files, quantization details, and
+OmniRice 0.1 E4B bundles are available as IQ4_XS, Q4_K_M, and Q6_K GGUF
+exports (only the Gemma brain quantization differs; Irodori weights are BF16). Use the model card for the exact files, quantization details, and
 download instructions:
 [OppaAI/OmniRice-0.1-E4B-GGUF](https://huggingface.co/OppaAI/OmniRice-0.1-E4B-GGUF).
 
@@ -114,3 +119,16 @@ The C++ source in this repository is licensed under the Apache License 2.0;
 see [LICENSE](LICENSE). Gemma 4 is also released under Apache 2.0. Model
 weights remain separate artifacts; see the model card for the source model,
 conversion details, and applicable notices.
+
+## Citation
+
+If you use OmniRice.cpp, please cite it:
+
+```bibtex
+@misc{oppaai2026omniricecpp,
+  title  = {OmniRice.cpp: Native Runtime for OmniRice Speech-to-Speech GGUF},
+  author = {OppaAI},
+  year   = {2026},
+  url    = {https://github.com/OppaAI/omnirice.cpp}
+}
+```
